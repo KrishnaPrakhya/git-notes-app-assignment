@@ -118,10 +118,13 @@ button { color:inherit; }
 .second-field { margin-top:14px; }
 .delete-button { min-height:38px; border:1px solid #81322c; border-radius:8px; padding:0 15px; background:var(--red); color:white; cursor:pointer; font-size:12px; font-weight:800; }
 .delete-impact { border-color:#ead1cd; background:#fff6f4; color:#6d3d38; }
-.undo-toast { position:fixed; right:24px; bottom:66px; z-index:12; display:flex; align-items:center; gap:28px; min-width:390px; padding:15px 16px; border:1px solid #d9ddd5; border-radius:12px; background:#20231f; color:white; box-shadow:0 14px 35px #20231f40; }
+.undo-toast { position:fixed; right:24px; bottom:66px; z-index:12; display:flex; align-items:center; gap:12px; min-width:390px; padding:15px 12px 15px 16px; border:1px solid #d9ddd5; border-radius:12px; background:#20231f; color:white; box-shadow:0 14px 35px #20231f40; }
+.undo-toast > div { flex:1; margin-right:12px; }
 .undo-toast strong,.undo-toast span { display:block; }
 .undo-toast span { margin-top:4px; color:#c4c8c0; font-size:11px; }
 .undo-toast button { border:1px solid #ffffff55; border-radius:7px; padding:8px 12px; background:white; color:var(--ink); cursor:pointer; font-size:11px; font-weight:800; }
+.undo-toast .undo-dismiss { display:grid; place-items:center; width:30px; height:30px; border:0; padding:0; background:transparent; color:#c4c8c0; font-size:20px; font-weight:400; line-height:1; }
+.undo-toast .undo-dismiss:hover,.undo-toast .undo-dismiss:focus-visible { background:#ffffff14; color:white; }
 @keyframes pulse { to { opacity:.35; } }
 @media (max-width:1200px) { .summary-field { display:none; } }
 
@@ -158,3 +161,5 @@ button { color:inherit; }
 :root[data-theme="dark"] .undo-toast { border-color:#4a514a; background:#e8ece5; color:#171a17; }
 :root[data-theme="dark"] .undo-toast span { color:#5f665f; }
 :root[data-theme="dark"] .undo-toast button { border-color:#27302755; background:#242824; color:white; }
+:root[data-theme="dark"] .undo-toast .undo-dismiss { border:0; background:transparent; color:#5f665f; }
+:root[data-theme="dark"] .undo-toast .undo-dismiss:hover,:root[data-theme="dark"] .undo-toast .undo-dismiss:focus-visible { background:#171a1714; color:#171a17; }
