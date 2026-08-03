@@ -1,36 +1,66 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Northstar Notes
 
-## Getting Started
+A local web app for reading and changing a Git-backed notes collection. It is built with Next.js, React, TypeScript, and Node. Every explicit content operation becomes a meaningful commit in the separate notes repository.
 
-First, run the development server:
+## Run it
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Prerequisites: Node.js 20.9 or newer, Git, and the assignment notes repository.
+
+Keep the repositories next to each other:
+
+```text
+parent/
+├── git-notes-app-assignment/
+└── notes-interview/
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then run these two commands from the app repository:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm install
+npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Open [http://localhost:3000](http://localhost:3000). The sibling `../notes-interview` path is the default. If the notes clone lives elsewhere, copy `.env.example` to `.env.local` and set `NOTES_REPO_PATH` to its absolute or relative path.
 
-## Learn More
+## What is implemented
 
-To learn more about Next.js, take a look at the following resources:
+- A nested tree containing every supported note, including hidden folders, Unicode names, spaces, and non-`.md` extensions.
+- Editing with per-tab local draft persistence and explicit, meaningful Git saves.
+- SHA-256 revision checks, early cross-tab notifications, and a comparison dialog when saves conflict.
+- New-note creation with the note and `.noteindex.json` committed together.
+- Rename/move impact previews, `git mv`, incoming wiki-link rewrites, and recalculated relative links from the moved note.
+- Delete cleanup previews, backlink cleanup, orphan-asset removal, and immediate undo through `git revert`.
+- Repository locking, dirty-worktree protection, canonical path validation, and Git execution without shell interpolation.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Git behavior
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The app never pushes or pulls. It operates only on the configured local notes clone and its current branch.
 
-## Deploy on Vercel
+Typical history is intentionally readable:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```text
+Update note: temp-debug-notes
+Create note: Website Launch Checklist
+Move note: Auth Redesign Kickoff
+Delete note: Auth Redesign Kickoff
+Revert "Delete note: Auth Redesign Kickoff"
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Commit bodies include `Notes-App-Operation` and `Notes-App-Path` trailers. Optional save descriptions are included above those trailers.
+
+## Verification performed
+
+- Discovered all 36 original files and matched every original index title.
+- Opened all 36, including the emoji path and hidden `.scratch` note.
+- Confirmed traversal requests return `400`.
+- Produced a real `409` from a stale save without overwriting its draft.
+- Previewed wiki-link and relative-asset effects before moves.
+- Verified a real move is detected as a 100% Git rename and survives `git log --follow`.
+- Created a note, deleted a note plus its sole asset, and used undo to restore both.
+- Rechecked the discovered/indexed counts and clean worktree after every operation.
+- Ran `npm run lint` and `npm run build` after every feature slice.
+
+The notes repository used for the final demonstration has 37 entries because the app was genuinely used to create a new note; all 36 original notes remain represented, with one intentionally moved.
+
+See [DECISIONS.md](./DECISIONS.md) for product trade-offs and known limitations.
