@@ -53,6 +53,7 @@ const shortSha = (sha: string | null) => sha?.slice(0, 7) ?? "";
 
 export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalog }) {
   const [notes, setNotes] = useState(initialCatalog.notes);
+  const [repositoryHead, setRepositoryHead] = useState(initialCatalog.repository.head);
   const [selectedPath, setSelectedPath] = useState(initialCatalog.notes.find((note) => note.path === "notes/index.md")?.path ?? initialCatalog.notes[0]?.path ?? "");
   const [document, setDocument] = useState<NoteDocument | null>(null);
   const [content, setContent] = useState("");
@@ -122,6 +123,21 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
   }, [content, document, draftKey, tabId]);
 
   useEffect(() => {
+    if (!document || content === document.content) return;
+    const persistImmediately = () => localStorage.setItem(
+      draftKey(document.path),
+      JSON.stringify({ content, baseRevision: document.revision, updatedAt: Date.now() } satisfies Draft),
+    );
+    const onVisibilityChange = () => { if (window.document.visibilityState === "hidden") persistImmediately(); };
+    window.addEventListener("beforeunload", persistImmediately);
+    window.document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("beforeunload", persistImmediately);
+      window.document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [content, document, draftKey]);
+
+  useEffect(() => {
     const channel = new BroadcastChannel("notes-app-saves");
     channel.onmessage = (event: MessageEvent<SavedMessage>) => {
       if (event.data.type === "note-saved" && event.data.sender !== tabId && event.data.path === document?.path && event.data.revision !== document.revision) {
@@ -145,6 +161,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       setNotes((current) => current.map((note) => note.path === payload.note.path ? { ...note, title: payload.note.title } : note));
       localStorage.removeItem(draftKey(payload.note.path));
       setLastCommit(payload.commit); setSummary(""); setConflict(null); setRemoteUpdate(false); setState("safe");
+      if (payload.commit) { setRepositoryHead(payload.commit); setUndo(null); }
       setMessage(payload.unchanged ? "Already saved—no commit was needed." : `Saved to Git in ${shortSha(payload.commit)}.`);
       if (payload.commit) {
         const channel = new BroadcastChannel("notes-app-saves");
@@ -178,6 +195,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       setNotes((current) => current.map((note) => note.path === document.path ? result.note : note));
       localStorage.removeItem(draftKey(document.path));
       setDocument(result.note); setContent(result.note.content); setSelectedPath(result.note.path); setLastCommit(result.commit); setMoveOpen(false); setMovePlan(null);
+      setRepositoryHead(result.commit); setUndo(null);
       setMessage(`Moved safely in ${shortSha(result.commit)}; ${result.totalRewrites} link${result.totalRewrites === 1 ? "" : "s"} updated.`);
     } catch (error) { setMoveError(error instanceof Error ? error.message : "The move failed."); }
   };
@@ -190,6 +208,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       if (!response.ok) throw new Error(payload.error || "The note could not be created.");
       setNotes((current) => [...current, payload.note].sort((a, b) => a.path.localeCompare(b.path)));
       setCreateOpen(false); setDocument(payload.note); setContent(payload.note.content); setSelectedPath(payload.note.path); setLastCommit(payload.commit);
+      setRepositoryHead(payload.commit); setUndo(null);
       setMessage(`Created and committed in ${shortSha(payload.commit)}.`);
     } catch (error) { setCreateError(error instanceof Error ? error.message : "Creation failed."); }
   };
@@ -206,6 +225,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       const remaining = notes.filter((note) => note.path !== document.path);
       localStorage.removeItem(draftKey(document.path));
       setNotes(remaining); setDeleteOpen(false); setDeletePlan(null); setUndo({ commit: result.commit, title: result.title });
+      setRepositoryHead(result.commit);
       setSelectedPath(remaining.find((note) => note.path === "notes/index.md")?.path ?? remaining[0]?.path ?? "");
     } catch (error) { setDeleteError(error instanceof Error ? error.message : "Deletion failed."); }
   };
@@ -219,11 +239,12 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       const catalogResponse = await fetch("/api/notes", { cache: "no-store" });
       const catalog = (await catalogResponse.json()) as NotesCatalog;
       setNotes(catalog.notes); setSelectedPath(payload.restoredPath); setUndo(null); setLastCommit(payload.commit); setMessage(`Deletion undone in ${shortSha(payload.commit)}.`);
+      setRepositoryHead(payload.commit);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Undo failed."); setState("error"); }
   };
 
   const isDirty = Boolean(document && content !== document.content);
-  const stateLabel = state === "loading" ? "Opening…" : state === "saving" ? "Saving to Git…" : state === "conflict" ? "Conflict—draft safe" : state === "error" ? "Needs attention" : isDirty ? "Draft saved locally" : lastCommit ? `Saved · ${shortSha(lastCommit)}` : "Saved in Git";
+  const stateLabel = state === "loading" ? "Opening…" : state === "saving" ? "Saving to Git…" : state === "conflict" ? "Conflict—draft safe" : state === "error" ? "Needs attention" : isDirty ? (message.startsWith("Saving draft") ? "Drafting…" : "Draft saved locally") : lastCommit ? `Saved · ${shortSha(lastCommit)}` : "Saved in Git";
 
   return (
     <main className="workspace-shell">
@@ -231,7 +252,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
         <div className="brand-row"><div className="brand-mark">N</div><div><div className="brand-name">Northstar Notes</div><div className="repo-name">Git-backed workspace</div></div></div>
         <div className="library-heading"><span>Library</span><button className="new-note-button" onClick={() => { setCreateOpen(true); setCreateError(""); }}>+ New note</button><span>{notes.length} notes</span></div>
         <nav className="tree" aria-label="Notes tree"><TreeBranch folder={tree} selectedPath={selectedPath} onSelect={setSelectedPath} /></nav>
-        <div className={`repo-health ${initialCatalog.repository.clean ? "healthy" : "warning"}`}><span className="health-dot" /><div><strong>{initialCatalog.repository.clean ? "Repository clean" : "External changes found"}</strong><small>{initialCatalog.repository.branch} · {shortSha(initialCatalog.repository.head)}</small></div></div>
+        <div className={`repo-health ${initialCatalog.repository.clean ? "healthy" : "warning"}`}><span className="health-dot" /><div><strong>{initialCatalog.repository.clean ? "Repository clean" : "External changes found"}</strong><small>{initialCatalog.repository.branch} · {shortSha(repositoryHead)} · index {notes.length}/{notes.length}</small></div></div>
       </aside>
 
       <section className="editor-shell">
