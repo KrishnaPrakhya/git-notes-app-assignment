@@ -26,6 +26,7 @@ Open [http://localhost:3000](http://localhost:3000). The sibling `../notes-inter
 ## What is implemented
 
 - A nested tree containing every supported note, including hidden folders, Unicode names, spaces, and non-`.md` extensions.
+- A Read/Edit switch with safe Markdown and GFM rendering, internal note navigation, and repository-relative image display; text-like formats retain a lossless plain-text view.
 - Editing with per-tab local draft persistence and explicit, meaningful Git saves.
 - SHA-256 revision checks, early cross-tab notifications, and a comparison dialog when saves conflict.
 - New-note creation with the note and `.noteindex.json` committed together.
@@ -54,6 +55,7 @@ Commit bodies include `Notes-App-Operation` and `Notes-App-Path` trailers. Optio
 - Discovered all 36 original files and matched every original index title.
 - Opened all 36, including the emoji path and hidden `.scratch` note.
 - Confirmed traversal requests return `400`.
+- Rendered the fixture SVG through an `assets/`-confined route and rejected traversal and non-image requests.
 - Produced a real `409` from a stale save without overwriting its draft.
 - Previewed wiki-link and relative-asset effects before moves.
 - Verified a real move is detected as a 100% Git rename and survives `git log --follow`.

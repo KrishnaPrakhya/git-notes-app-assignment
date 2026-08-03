@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { NotePreview } from "@/components/note-preview";
 import type { CreateNoteResult, DeleteNoteResult, DeletePlan, MoveNoteResult, MovePlan, NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult, UndoResult } from "@/lib/notes/types";
 
 type TreeFolder = { name: string; path: string; folders: Map<string, TreeFolder>; notes: NoteSummary[] };
 type SavedMessage = { type: "note-saved"; path: string; revision: string; commit: string; sender: string };
 type Draft = { content: string; baseRevision: string; updatedAt: number };
 type Theme = "light" | "dark";
+type ViewMode = "read" | "edit";
 
 const MIN_SIDEBAR_WIDTH = 240;
 const MAX_SIDEBAR_WIDTH = 520;
@@ -88,6 +90,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
   const [deleteError, setDeleteError] = useState("");
   const [undo, setUndo] = useState<{ commit: string; title: string } | null>(null);
   const [theme, setTheme] = useState<Theme | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>("read");
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const resizeStart = useRef({ pointerX: 0, width: DEFAULT_SIDEBAR_WIDTH });
@@ -250,6 +253,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       if (!response.ok) throw new Error(payload.error || "The note could not be created.");
       setNotes((current) => [...current, payload.note].sort((a, b) => a.path.localeCompare(b.path)));
       setCreateOpen(false); setDocument(payload.note); setContent(payload.note.content); setSelectedPath(payload.note.path); setLastCommit(payload.commit);
+      setViewMode("edit");
       setRepositoryHead(payload.commit); setUndo(null);
       setMessage(`Created and committed in ${shortSha(payload.commit)}.`);
     } catch (error) { setCreateError(error instanceof Error ? error.message : "Creation failed."); }
@@ -341,6 +345,10 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
         <header className="editor-header">
           <div className="title-block"><div className="breadcrumbs">{document?.path.split("/").slice(0, -1).join("  /  ")}</div><h1>{document?.title ?? "Opening note…"}</h1></div>
           <div className="save-actions">
+            <div className="view-toggle" role="group" aria-label="Note view">
+              <button type="button" className={viewMode === "read" ? "active" : ""} aria-pressed={viewMode === "read"} onClick={() => setViewMode("read")}>Read</button>
+              <button type="button" className={viewMode === "edit" ? "active" : ""} aria-pressed={viewMode === "edit"} onClick={() => setViewMode("edit")}>Edit</button>
+            </div>
             <button className="secondary-button" disabled={!document || isDirty} onClick={openMove} title={isDirty ? "Save your draft before moving this note" : "Rename or move this note"}>Move</button>
             <button className="secondary-button danger-text" disabled={!document || isDirty} onClick={() => { setDeleteOpen(true); setDeletePlan(null); setDeleteError(""); }}>Delete</button>
             <label className="summary-field"><span>Commit note</span><input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="What changed? (optional)" maxLength={120} /></label>
@@ -348,7 +356,11 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
           </div>
         </header>
         {(remoteUpdate || state === "error") && <div className={`notice ${state === "error" ? "notice-error" : "notice-warning"}`}><span>{message}</span>{remoteUpdate && <button onClick={() => void loadNote(selectedPath)}>Review latest version</button>}</div>}
-        <div className="editor-area"><textarea aria-label="Note content" value={content} onChange={(event) => { setContent(event.target.value); setState("draft"); setMessage("Saving draft on this device…"); }} disabled={!document || state === "loading"} spellCheck /></div>
+        <div className={`editor-area ${viewMode === "read" ? "preview-mode" : "edit-mode"}`}>
+          {viewMode === "read" && document
+            ? <NotePreview content={content} extension={document.extension} notePath={document.path} notes={notes} onOpenNote={setSelectedPath} />
+            : <textarea aria-label="Note content" value={content} onChange={(event) => { setContent(event.target.value); setState("draft"); setMessage("Saving draft on this device…"); }} disabled={!document || state === "loading"} spellCheck />}
+        </div>
         <footer className={`safety-rail state-${state}`}><div className="safety-state"><span className="status-dot" /><strong>{stateLabel}</strong></div><span className="safety-message">{message || "Every explicit save becomes a meaningful commit."}</span><span className="file-kind">{document?.extension ?? ""}</span></footer>
       </section>
 

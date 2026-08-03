@@ -12,6 +12,8 @@ I treat regular files under `notes/` with `.md`, `.markdown`, `.mdx`, `.txt`, or
 
 A title comes from a non-empty `title:` field only when YAML frontmatter starts on the first line. Otherwise it is the filename without its extension. That intentionally means the Org `#+TITLE` is not an index title: the existing index establishes filename fallback as the collection’s rule for that file. The index is regenerated from disk, sorted by canonical repository path, and written in the same commit as every note-set or title change.
 
+Read mode renders `.md` and `.markdown` with GitHub-flavored Markdown while leaving raw HTML disabled. Normal relative note links navigate inside the app, and relative images are served only after canonicalization and confinement to `assets/`. `.mdx`, `.txt`, and `.org` use a lossless preformatted view: executing MDX or interpreting Org would either create a security boundary or quietly hide source content, both worse than showing the whole file. Edit mode always exposes the exact source for every supported type.
+
 ## Concurrent editing
 
 Opening a note returns a SHA-256 revision of its exact content. A save must present that revision. Inside a repository-wide filesystem lock, the server rereads the note and rejects a stale revision with HTTP `409` and the latest content. A `BroadcastChannel` warns another same-browser tab as soon as a save succeeds, but the server check remains authoritative. The conflict dialog keeps the draft visible beside the latest version and offers three explicit decisions: keep editing, discard the draft, or knowingly save it as the newest version.
@@ -26,6 +28,6 @@ Delete is a real `git rm`, not a hidden trash folder. Its preview identifies inc
 
 ## What I skipped
 
-I prioritized the four data-safety rules and the saving/conflict/delete moments over Markdown preview, search, mobile behavior, remote Git operations, or a broad automated test suite. Verification focused on real end-to-end mutations of the provided clone because path encoding, Git rename behavior, index consistency, and asset restoration were the riskiest failures.
+I prioritized the four data-safety rules and the saving/conflict/delete moments over search, mobile behavior, remote Git operations, full MDX/Org rendering, or a broad automated test suite. Verification focused on real end-to-end mutations of the provided clone because path encoding, Git rename behavior, index consistency, and asset restoration were the riskiest failures.
 
-With another week I would first replace the focused link scanner with a position-preserving Markdown/MDX parser plus an ambiguity-resolution UI. Next I would add a persistent “Recently deleted” view that safely restores older deletions after intervening commits, a three-way line merge for non-overlapping conflicts, and integration tests using disposable fixture repositories on both Windows and a case-sensitive filesystem.
+With another week I would first replace the focused link scanner with a position-preserving Markdown/MDX parser plus an ambiguity-resolution UI, then make wiki links navigable in Read mode. Next I would add a persistent “Recently deleted” view that safely restores older deletions after intervening commits, a three-way line merge for non-overlapping conflicts, and integration tests using disposable fixture repositories on both Windows and a case-sensitive filesystem.
