@@ -25,6 +25,14 @@ function relativeDestination(fromNote: string, target: string): string {
   return relative || path.posix.basename(target);
 }
 
+function resolveRelativeTarget(sourcePath: string, destination: string): string | undefined {
+  if (/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(destination)) return undefined;
+  const { pathname } = splitDestination(destination);
+  let resolved = path.posix.normalize(path.posix.join(path.posix.dirname(sourcePath), pathname));
+  if (resolved.startsWith("notes/assets/")) resolved = resolved.slice("notes/".length);
+  return resolved;
+}
+
 export function planLinkRewrites(
   documents: NoteDocument[],
   oldPath: string,
@@ -68,4 +76,38 @@ export function planLinkRewrites(
   }
 
   return edits;
+}
+
+export function planLinkRemoval(documents: NoteDocument[], targetPath: string): LinkEdit[] {
+  const notePaths = documents.map((note) => note.path);
+  const edits: LinkEdit[] = [];
+  for (const note of documents) {
+    if (note.path === targetPath) continue;
+    let rewrites = 0;
+    let content = note.content.replace(/\[\[([^\]\n]+)\]\]/g, (whole, inner: string) => {
+      const [target, ...alias] = inner.split("|");
+      if (resolveWikiTarget(target, notePaths) !== targetPath) return whole;
+      rewrites += 1;
+      return alias.join("|") || path.posix.basename(target);
+    });
+    content = content.replace(/(!?)\[([^\]\n]*)\]\((<[^>\n]+>|[^)\s]+)[^)]*\)/g, (whole, image: string, label: string, rawDestination: string) => {
+      const destination = rawDestination.startsWith("<") ? rawDestination.slice(1, -1) : rawDestination;
+      if (resolveRelativeTarget(note.path, destination) !== targetPath) return whole;
+      rewrites += 1;
+      return image ? label : label;
+    });
+    if (rewrites > 0) edits.push({ path: note.path, content, rewrites });
+  }
+  return edits;
+}
+
+export function localImageTargets(document: NoteDocument): string[] {
+  const targets = new Set<string>();
+  document.content.replace(/!\[[^\]\n]*\]\((<[^>\n]+>|[^)\s]+)[^)]*\)/g, (_whole, rawDestination: string) => {
+    const destination = rawDestination.startsWith("<") ? rawDestination.slice(1, -1) : rawDestination;
+    const resolved = resolveRelativeTarget(document.path, destination);
+    if (resolved?.startsWith("assets/")) targets.add(resolved);
+    return _whole;
+  });
+  return [...targets];
 }

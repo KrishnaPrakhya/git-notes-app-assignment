@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { MoveNoteResult, MovePlan, NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult } from "@/lib/notes/types";
+import type { CreateNoteResult, DeleteNoteResult, DeletePlan, MoveNoteResult, MovePlan, NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult, UndoResult } from "@/lib/notes/types";
 
 type TreeFolder = { name: string; path: string; folders: Map<string, TreeFolder>; notes: NoteSummary[] };
 type SavedMessage = { type: "note-saved"; path: string; revision: string; commit: string; sender: string };
@@ -72,6 +72,14 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
   const [movePath, setMovePath] = useState("");
   const [movePlan, setMovePlan] = useState<MovePlan | null>(null);
   const [moveError, setMoveError] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createPath, setCreatePath] = useState("notes/untitled.md");
+  const [createTitle, setCreateTitle] = useState("Untitled note");
+  const [createError, setCreateError] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePlan, setDeletePlan] = useState<DeletePlan | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [undo, setUndo] = useState<{ commit: string; title: string } | null>(null);
   const tree = useMemo(() => buildTree(notes), [notes]);
 
   const draftKey = useCallback((notePath: string) => `notes-app:draft:${notePath}:${tabId}`, [tabId]);
@@ -174,6 +182,46 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
     } catch (error) { setMoveError(error instanceof Error ? error.message : "The move failed."); }
   };
 
+  const createNewNote = async () => {
+    setCreateError("");
+    try {
+      const response = await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: createPath, title: createTitle }) });
+      const payload = (await response.json()) as CreateNoteResult & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "The note could not be created.");
+      setNotes((current) => [...current, payload.note].sort((a, b) => a.path.localeCompare(b.path)));
+      setCreateOpen(false); setDocument(payload.note); setContent(payload.note.content); setSelectedPath(payload.note.path); setLastCommit(payload.commit);
+      setMessage(`Created and committed in ${shortSha(payload.commit)}.`);
+    } catch (error) { setCreateError(error instanceof Error ? error.message : "Creation failed."); }
+  };
+
+  const requestDelete = async (preview: boolean) => {
+    if (!document) return;
+    setDeleteError("");
+    try {
+      const response = await fetch("/api/notes/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: document.path, expectedRevision: document.revision, preview }) });
+      const payload = (await response.json()) as (DeletePlan | DeleteNoteResult) & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "The note could not be deleted.");
+      if (preview) { setDeletePlan(payload); return; }
+      const result = payload as DeleteNoteResult;
+      const remaining = notes.filter((note) => note.path !== document.path);
+      localStorage.removeItem(draftKey(document.path));
+      setNotes(remaining); setDeleteOpen(false); setDeletePlan(null); setUndo({ commit: result.commit, title: result.title });
+      setSelectedPath(remaining.find((note) => note.path === "notes/index.md")?.path ?? remaining[0]?.path ?? "");
+    } catch (error) { setDeleteError(error instanceof Error ? error.message : "Deletion failed."); }
+  };
+
+  const undoDelete = async () => {
+    if (!undo) return;
+    try {
+      const response = await fetch("/api/notes/undo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ commit: undo.commit }) });
+      const payload = (await response.json()) as UndoResult & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "Undo failed.");
+      const catalogResponse = await fetch("/api/notes", { cache: "no-store" });
+      const catalog = (await catalogResponse.json()) as NotesCatalog;
+      setNotes(catalog.notes); setSelectedPath(payload.restoredPath); setUndo(null); setLastCommit(payload.commit); setMessage(`Deletion undone in ${shortSha(payload.commit)}.`);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Undo failed."); setState("error"); }
+  };
+
   const isDirty = Boolean(document && content !== document.content);
   const stateLabel = state === "loading" ? "Opening…" : state === "saving" ? "Saving to Git…" : state === "conflict" ? "Conflict—draft safe" : state === "error" ? "Needs attention" : isDirty ? "Draft saved locally" : lastCommit ? `Saved · ${shortSha(lastCommit)}` : "Saved in Git";
 
@@ -181,7 +229,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
     <main className="workspace-shell">
       <aside className="sidebar">
         <div className="brand-row"><div className="brand-mark">N</div><div><div className="brand-name">Northstar Notes</div><div className="repo-name">Git-backed workspace</div></div></div>
-        <div className="library-heading"><span>Library</span><span>{notes.length} notes</span></div>
+        <div className="library-heading"><span>Library</span><button className="new-note-button" onClick={() => { setCreateOpen(true); setCreateError(""); }}>+ New note</button><span>{notes.length} notes</span></div>
         <nav className="tree" aria-label="Notes tree"><TreeBranch folder={tree} selectedPath={selectedPath} onSelect={setSelectedPath} /></nav>
         <div className={`repo-health ${initialCatalog.repository.clean ? "healthy" : "warning"}`}><span className="health-dot" /><div><strong>{initialCatalog.repository.clean ? "Repository clean" : "External changes found"}</strong><small>{initialCatalog.repository.branch} · {shortSha(initialCatalog.repository.head)}</small></div></div>
       </aside>
@@ -191,6 +239,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
           <div className="title-block"><div className="breadcrumbs">{document?.path.split("/").slice(0, -1).join("  /  ")}</div><h1>{document?.title ?? "Opening note…"}</h1></div>
           <div className="save-actions">
             <button className="secondary-button" disabled={!document || isDirty} onClick={openMove} title={isDirty ? "Save your draft before moving this note" : "Rename or move this note"}>Move</button>
+            <button className="secondary-button danger-text" disabled={!document || isDirty} onClick={() => { setDeleteOpen(true); setDeletePlan(null); setDeleteError(""); }}>Delete</button>
             <label className="summary-field"><span>Commit note</span><input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="What changed? (optional)" maxLength={120} /></label>
             <button className="save-button" disabled={!document || !isDirty || state === "saving"} onClick={() => document && void saveWithRevision(document.revision)}>{state === "saving" ? "Committing…" : "Save to Git"}</button>
           </div>
@@ -217,6 +266,9 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
           <div className="conflict-actions"><button className="secondary-button" onClick={() => setMoveOpen(false)}>Cancel</button>{movePlan ? <button className="save-button" onClick={() => void requestMove(false)}>Move & commit</button> : <button className="save-button" onClick={() => void requestMove(true)}>Preview impact</button>}</div>
         </section></div>
       )}
+      {createOpen && <div className="modal-backdrop" role="presentation"><section className="move-dialog" role="dialog" aria-modal="true" aria-labelledby="create-title"><span className="eyebrow">New Git-backed note</span><h2 id="create-title">Create a note</h2><p>The note and its index entry will be committed together.</p><label className="path-field"><span>Title</span><input value={createTitle} onChange={(event) => setCreateTitle(event.target.value)} /></label><label className="path-field second-field"><span>Repository path</span><input value={createPath} onChange={(event) => setCreatePath(event.target.value)} /></label>{createError && <div className="inline-error">{createError}</div>}<div className="conflict-actions"><button className="secondary-button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="save-button" onClick={() => void createNewNote()}>Create & commit</button></div></section></div>}
+      {deleteOpen && document && <div className="modal-backdrop" role="presentation"><section className="move-dialog delete-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><span className="eyebrow danger-text">Destructive operation</span><h2 id="delete-title">Delete “{document.title}”?</h2><p>The note will be removed in Git. Undo will restore the note and every cleanup change in a new commit.</p>{deleteError && <div className="inline-error">{deleteError}</div>}{deletePlan && <div className="impact-card delete-impact"><strong>Cleanup preview</strong><span>{deletePlan.totalRewrites} incoming link{deletePlan.totalRewrites === 1 ? "" : "s"} will become plain text</span><span>{deletePlan.orphanAssets.length} orphan asset{deletePlan.orphanAssets.length === 1 ? "" : "s"} will be removed</span><span>.noteindex.json will be regenerated</span>{deletePlan.orphanAssets.map((asset) => <small key={asset}>{asset}</small>)}</div>}<div className="conflict-actions"><button className="secondary-button" onClick={() => setDeleteOpen(false)}>Cancel</button>{deletePlan ? <button className="delete-button" onClick={() => void requestDelete(false)}>Delete & commit</button> : <button className="delete-button" onClick={() => void requestDelete(true)}>Review cleanup</button>}</div></section></div>}
+      {undo && <div className="undo-toast"><div><strong>“{undo.title}” deleted</strong><span>Git saved everything needed to restore it.</span></div><button onClick={() => void undoDelete()}>Undo delete</button></div>}
     </main>
   );
 }

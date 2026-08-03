@@ -73,3 +73,16 @@ export type MoveNoteResult = MovePlan & {
   note: NoteDocument;
   commit: string;
 };
+
+export type CreateNoteInput = { path: string; title: string };
+export type CreateNoteResult = { note: NoteDocument; commit: string };
+export type DeleteNoteInput = { path: string; expectedRevision: string };
+export type DeletePlan = {
+  path: string;
+  title: string;
+  affectedFiles: Array<{ path: string; rewrites: number }>;
+  orphanAssets: string[];
+  totalRewrites: number;
+};
+export type DeleteNoteResult = DeletePlan & { commit: string };
+export type UndoResult = { commit: string; restoredPath: string };

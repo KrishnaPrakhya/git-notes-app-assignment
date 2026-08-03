@@ -20,7 +20,7 @@ import {
   validateNotePath,
 } from "./paths";
 import { titleFromContent } from "./titles";
-import { planLinkRewrites } from "./links";
+import { localImageTargets, planLinkRemoval, planLinkRewrites } from "./links";
 import type {
   IndexHealth,
   NoteDocument,
@@ -32,6 +32,12 @@ import type {
   MoveNoteInput,
   MoveNoteResult,
   MovePlan,
+  CreateNoteInput,
+  CreateNoteResult,
+  DeleteNoteInput,
+  DeleteNoteResult,
+  DeletePlan,
+  UndoResult,
 } from "./types";
 
 export class NoteConflictError extends Error {
@@ -345,5 +351,112 @@ export async function moveNote(input: MoveNoteInput): Promise<MoveNoteResult> {
       await runGit(repoRoot, ["restore", "--staged", "--", ".noteindex.json", oldPath, ...originalEdits.map((item) => item.path)]).catch(() => undefined);
       throw error;
     }
+  });
+}
+
+function initialNoteContent(notePath: string, title: string): string {
+  const extension = getNoteExtension(notePath);
+  if (extension === ".org") return `#+TITLE: ${title}\n\n`;
+  if (extension === ".txt") return `${title}\n${"=".repeat(Math.max(3, title.length))}\n\n`;
+  return `---\ntitle: ${JSON.stringify(title)}\ncreated: ${new Date().toISOString()}\n---\n\n# ${title}\n\n`;
+}
+
+export async function createNote(input: CreateNoteInput): Promise<CreateNoteResult> {
+  const repoRoot = await getNotesRepoRoot();
+  const notePath = validateNotePath(input.path);
+  const title = input.title.replace(/\s+/g, " ").trim().slice(0, 160);
+  if (!title) throw new Error("A title is required.");
+
+  return withRepositoryLock(repoRoot, `create:${notePath}`, async () => {
+    await assertCleanRepository(repoRoot);
+    await ensurePathAvailable(repoRoot, notePath);
+    const absolutePath = toAbsoluteNotePath(repoRoot, notePath);
+    const indexPath = path.join(repoRoot, ".noteindex.json");
+    const originalIndex = await readFile(indexPath, "utf8");
+    await mkdir(path.dirname(absolutePath), { recursive: true });
+
+    try {
+      await writeFile(absolutePath, initialNoteContent(notePath, title), { encoding: "utf8", flag: "wx" });
+      const discovered = await discoverNotes();
+      await writeFile(indexPath, serializeIndex(discovered.map(({ path: itemPath, title: itemTitle }) => ({ path: itemPath, title: itemTitle }))), "utf8");
+      const note = await readNote(notePath);
+      const commit = await commitPaths(repoRoot, [notePath, ".noteindex.json"], `Create note: ${note.title}`, [
+        "Notes-App-Operation: create", `Notes-App-Path: ${notePath}`,
+      ]);
+      return { note, commit };
+    } catch (error) {
+      await writeFile(indexPath, originalIndex, "utf8");
+      await runGit(repoRoot, ["clean", "-f", "--", notePath]).catch(() => undefined);
+      await runGit(repoRoot, ["restore", "--staged", "--", ".noteindex.json", notePath]).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+async function buildDeletePlan(input: DeleteNoteInput): Promise<{ plan: DeletePlan; edits: ReturnType<typeof planLinkRemoval> }> {
+  const [target, notes] = await Promise.all([readNote(input.path), discoverNotes()]);
+  if (target.revision !== input.expectedRevision) throw new NoteConflictError(target);
+  const documents = await Promise.all(notes.map((note) => readNote(note.path)));
+  const edits = planLinkRemoval(documents, target.path);
+  const otherAssetReferences = new Set(documents.filter((note) => note.path !== target.path).flatMap(localImageTargets));
+  const orphanAssets = localImageTargets(target).filter((asset) => !otherAssetReferences.has(asset));
+  return {
+    plan: {
+      path: target.path,
+      title: target.title,
+      affectedFiles: edits.map(({ path: editPath, rewrites }) => ({ path: editPath, rewrites })),
+      orphanAssets,
+      totalRewrites: edits.reduce((sum, edit) => sum + edit.rewrites, 0),
+    },
+    edits,
+  };
+}
+
+export async function previewDelete(input: DeleteNoteInput): Promise<DeletePlan> {
+  validateNotePath(input.path);
+  return (await buildDeletePlan(input)).plan;
+}
+
+export async function deleteNote(input: DeleteNoteInput): Promise<DeleteNoteResult> {
+  const repoRoot = await getNotesRepoRoot();
+  const notePath = validateNotePath(input.path);
+  return withRepositoryLock(repoRoot, `delete:${notePath}`, async () => {
+    await assertCleanRepository(repoRoot);
+    const { plan, edits } = await buildDeletePlan({ ...input, path: notePath });
+    const removalPaths = [notePath, ...plan.orphanAssets];
+    try {
+      await runGit(repoRoot, ["rm", "--", ...removalPaths]);
+      for (const edit of edits) await writeFile(toAbsoluteNotePath(repoRoot, edit.path), edit.content, "utf8");
+      const discovered = await discoverNotes();
+      await writeFile(path.join(repoRoot, ".noteindex.json"), serializeIndex(discovered.map(({ path: itemPath, title }) => ({ path: itemPath, title }))), "utf8");
+      const commit = await commitPaths(repoRoot, [".noteindex.json", ...edits.map((edit) => edit.path)], `Delete note: ${plan.title}`, [
+        `${plan.totalRewrites} dependent link${plan.totalRewrites === 1 ? "" : "s"} cleaned.`,
+        `${plan.orphanAssets.length} orphan asset${plan.orphanAssets.length === 1 ? "" : "s"} removed.`, "",
+        "Notes-App-Operation: delete", `Notes-App-Path: ${notePath}`,
+      ]);
+      return { ...plan, commit };
+    } catch (error) {
+      await runGit(repoRoot, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ".noteindex.json", ...removalPaths, ...edits.map((edit) => edit.path)]).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+export async function undoDelete(deleteCommit: string): Promise<UndoResult> {
+  const repoRoot = await getNotesRepoRoot();
+  if (!/^[0-9a-f]{7,40}$/i.test(deleteCommit)) throw new Error("Invalid delete commit.");
+  return withRepositoryLock(repoRoot, `undo:${deleteCommit}`, async () => {
+    await assertCleanRepository(repoRoot);
+    const [head, message] = await Promise.all([
+      runGit(repoRoot, ["rev-parse", "HEAD"]),
+      runGit(repoRoot, ["show", "-s", "--format=%B", deleteCommit]),
+    ]);
+    if (!head.stdout.trim().startsWith(deleteCommit) && head.stdout.trim() !== deleteCommit) throw new Error("Undo is available until another note operation is committed.");
+    if (!message.stdout.includes("Notes-App-Operation: delete")) throw new Error("That commit is not an app deletion.");
+    const restoredPath = /Notes-App-Path:\s*(.+)/.exec(message.stdout)?.[1]?.trim();
+    if (!restoredPath) throw new Error("The deleted note path could not be recovered.");
+    await runGit(repoRoot, ["revert", "--no-edit", deleteCommit]);
+    const restoredHead = await runGit(repoRoot, ["rev-parse", "HEAD"]);
+    return { commit: restoredHead.stdout.trim(), restoredPath };
   });
 }
