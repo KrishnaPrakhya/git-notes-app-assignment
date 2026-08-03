@@ -1,12 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CreateNoteResult, DeleteNoteResult, DeletePlan, MoveNoteResult, MovePlan, NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult, UndoResult } from "@/lib/notes/types";
 
 type TreeFolder = { name: string; path: string; folders: Map<string, TreeFolder>; notes: NoteSummary[] };
 type SavedMessage = { type: "note-saved"; path: string; revision: string; commit: string; sender: string };
 type Draft = { content: string; baseRevision: string; updatedAt: number };
+type Theme = "light" | "dark";
+
+const MIN_SIDEBAR_WIDTH = 240;
+const MAX_SIDEBAR_WIDTH = 520;
+const DEFAULT_SIDEBAR_WIDTH = 310;
+const clampSidebarWidth = (width: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width));
 
 function buildTree(notes: NoteSummary[]): TreeFolder {
   const root: TreeFolder = { name: "Notes", path: "notes", folders: new Map(), notes: [] };
@@ -81,7 +87,43 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
   const [deletePlan, setDeletePlan] = useState<DeletePlan | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [undo, setUndo] = useState<{ commit: string; title: string } | null>(null);
+  const [theme, setTheme] = useState<Theme | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const resizeStart = useRef({ pointerX: 0, width: DEFAULT_SIDEBAR_WIDTH });
   const tree = useMemo(() => buildTree(notes), [notes]);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const storedTheme = localStorage.getItem("notes-app:theme");
+      const nextTheme: Theme = storedTheme === "light" || storedTheme === "dark"
+        ? storedTheme
+        : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      const storedWidth = Number(localStorage.getItem("notes-app:sidebar-width"));
+
+      setTheme(nextTheme);
+      window.document.documentElement.dataset.theme = nextTheme;
+      if (Number.isFinite(storedWidth) && storedWidth > 0) {
+        setSidebarWidth(clampSidebarWidth(storedWidth));
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => () => window.document.body.classList.remove("resizing-sidebar"), []);
+
+  const toggleTheme = () => {
+    const nextTheme: Theme = theme === "dark" ? "light" : "dark";
+    setTheme(nextTheme);
+    window.document.documentElement.dataset.theme = nextTheme;
+    localStorage.setItem("notes-app:theme", nextTheme);
+  };
+
+  const saveSidebarWidth = (width: number) => {
+    const nextWidth = clampSidebarWidth(width);
+    setSidebarWidth(nextWidth);
+    localStorage.setItem("notes-app:sidebar-width", String(nextWidth));
+  };
 
   const draftKey = useCallback((notePath: string) => `notes-app:draft:${notePath}:${tabId}`, [tabId]);
 
@@ -248,12 +290,52 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
 
   return (
     <main className="workspace-shell">
-      <aside className="sidebar">
-        <div className="brand-row"><div className="brand-mark">N</div><div><div className="brand-name">Northstar Notes</div><div className="repo-name">Git-backed workspace</div></div></div>
+      <aside className="sidebar" style={{ width: sidebarWidth }}>
+        <div className="brand-row"><div className="brand-mark">N</div><div><div className="brand-name">Northstar Notes</div><div className="repo-name">Git-backed workspace</div></div><button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}><span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span></button></div>
         <div className="library-heading"><span>Library</span><button className="new-note-button" onClick={() => { setCreateOpen(true); setCreateError(""); }}>+ New note</button><span>{notes.length} notes</span></div>
         <nav className="tree" aria-label="Notes tree"><TreeBranch folder={tree} selectedPath={selectedPath} onSelect={setSelectedPath} /></nav>
         <div className={`repo-health ${initialCatalog.repository.clean ? "healthy" : "warning"}`}><span className="health-dot" /><div><strong>{initialCatalog.repository.clean ? "Repository clean" : "External changes found"}</strong><small>{initialCatalog.repository.branch} · {shortSha(repositoryHead)} · index {notes.length}/{notes.length}</small></div></div>
       </aside>
+      <div
+        className={`sidebar-resizer ${isResizingSidebar ? "active" : ""}`}
+        style={{ left: sidebarWidth - 4 }}
+        role="separator"
+        aria-label="Resize notes library"
+        aria-orientation="vertical"
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          resizeStart.current = { pointerX: event.clientX, width: sidebarWidth };
+          event.currentTarget.setPointerCapture(event.pointerId);
+          window.document.body.classList.add("resizing-sidebar");
+          setIsResizingSidebar(true);
+        }}
+        onPointerMove={(event) => {
+          if (!isResizingSidebar) return;
+          setSidebarWidth(clampSidebarWidth(resizeStart.current.width + event.clientX - resizeStart.current.pointerX));
+        }}
+        onPointerUp={(event) => {
+          if (!isResizingSidebar) return;
+          saveSidebarWidth(resizeStart.current.width + event.clientX - resizeStart.current.pointerX);
+          window.document.body.classList.remove("resizing-sidebar");
+          setIsResizingSidebar(false);
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onPointerCancel={() => {
+          saveSidebarWidth(sidebarWidth);
+          window.document.body.classList.remove("resizing-sidebar");
+          setIsResizingSidebar(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") { event.preventDefault(); saveSidebarWidth(sidebarWidth - 16); }
+          if (event.key === "ArrowRight") { event.preventDefault(); saveSidebarWidth(sidebarWidth + 16); }
+          if (event.key === "Home") { event.preventDefault(); saveSidebarWidth(MIN_SIDEBAR_WIDTH); }
+          if (event.key === "End") { event.preventDefault(); saveSidebarWidth(MAX_SIDEBAR_WIDTH); }
+        }}
+      />
 
       <section className="editor-shell">
         <header className="editor-header">
