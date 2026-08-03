@@ -64,3 +64,7 @@ Commit bodies include `Notes-App-Operation` and `Notes-App-Path` trailers. Optio
 The notes repository used for the final demonstration has 37 entries because the app was genuinely used to create a new note; all 36 original notes remain represented, with one intentionally moved.
 
 See [DECISIONS.md](./DECISIONS.md) for product trade-offs and known limitations.
+
+## Submission artifact
+
+The verified, `main`-only [notes.bundle](./notes.bundle) contains the complete notes repository history produced while exercising the app.
