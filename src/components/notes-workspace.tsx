@@ -192,6 +192,32 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
     return () => channel.close();
   }, [document, tabId]);
 
+  const showConflictComparison = (latest: NoteDocument) => {
+    setConflict(latest);
+    setRemoteUpdate(true);
+    setState("conflict");
+    setMessage("A newer version exists. Your version has not been changed.");
+  };
+
+  const reviewLatestVersion = async () => {
+    if (!document) return;
+    setMessage("Loading the latest version for comparison…");
+    try {
+      const response = await fetch(`/api/notes/content?path=${encodeURIComponent(document.path)}`, { cache: "no-store" });
+      const latest = (await response.json()) as NoteDocument & { error?: string };
+      if (!response.ok) throw new Error(latest.error || "The latest version could not be opened.");
+      if (latest.revision === document.revision) {
+        setRemoteUpdate(false);
+        setMessage("This tab already has the latest saved version.");
+        return;
+      }
+      showConflictComparison(latest);
+    } catch (error) {
+      setState("error");
+      setMessage(error instanceof Error ? error.message : "The latest version could not be opened.");
+    }
+  };
+
   const saveWithRevision = async (expectedRevision: string) => {
     if (!document) return;
     setState("saving"); setMessage("Creating a Git commit…");
@@ -199,7 +225,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
       const response = await fetch("/api/notes/content", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: document.path, content, expectedRevision, summary }) });
       const payload = (await response.json()) as SaveNoteResult & { error?: string; conflict?: { latest: NoteDocument } };
       if (response.status === 409 && payload.conflict) {
-        setConflict(payload.conflict.latest); setState("conflict"); setMessage("A newer version exists. Your draft has not been changed."); return;
+        showConflictComparison(payload.conflict.latest); return;
       }
       if (!response.ok) throw new Error(payload.error || "The note could not be saved.");
       setDocument(payload.note); setContent(payload.note.content);
@@ -355,7 +381,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
             <button className="save-button" disabled={!document || !isDirty || state === "saving"} onClick={() => document && void saveWithRevision(document.revision)}>{state === "saving" ? "Committing…" : "Save to Git"}</button>
           </div>
         </header>
-        {(remoteUpdate || state === "error") && <div className={`notice ${state === "error" ? "notice-error" : "notice-warning"}`}><span>{message}</span>{remoteUpdate && <button onClick={() => void loadNote(selectedPath)}>Review latest version</button>}</div>}
+        {(remoteUpdate || state === "error") && <div className={`notice ${state === "error" ? "notice-error" : "notice-warning"}`}><span>{message}</span>{remoteUpdate && !conflict && <button onClick={() => void reviewLatestVersion()}>Compare versions</button>}</div>}
         <div className={`editor-area ${viewMode === "read" ? "preview-mode" : "edit-mode"}`}>
           {viewMode === "read" && document
             ? <NotePreview content={content} extension={document.extension} notePath={document.path} notes={notes} onOpenNote={setSelectedPath} />
