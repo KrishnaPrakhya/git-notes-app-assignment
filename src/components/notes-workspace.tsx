@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult } from "@/lib/notes/types";
+import type { MoveNoteResult, MovePlan, NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult } from "@/lib/notes/types";
 
 type TreeFolder = { name: string; path: string; folders: Map<string, TreeFolder>; notes: NoteSummary[] };
 type SavedMessage = { type: "note-saved"; path: string; revision: string; commit: string; sender: string };
@@ -68,6 +68,10 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
   const [lastCommit, setLastCommit] = useState<string | null>(null);
   const [conflict, setConflict] = useState<NoteDocument | null>(null);
   const [remoteUpdate, setRemoteUpdate] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [movePath, setMovePath] = useState("");
+  const [movePlan, setMovePlan] = useState<MovePlan | null>(null);
+  const [moveError, setMoveError] = useState("");
   const tree = useMemo(() => buildTree(notes), [notes]);
 
   const draftKey = useCallback((notePath: string) => `notes-app:draft:${notePath}:${tabId}`, [tabId]);
@@ -149,6 +153,27 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
     setMessage("Loaded the latest saved version. Your previous draft was discarded.");
   };
 
+  const openMove = () => {
+    if (!document) return;
+    setMovePath(document.path); setMovePlan(null); setMoveError(""); setMoveOpen(true);
+  };
+
+  const requestMove = async (preview: boolean) => {
+    if (!document) return;
+    setMoveError("");
+    try {
+      const response = await fetch("/api/notes/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: document.path, newPath: movePath, expectedRevision: document.revision, preview }) });
+      const payload = (await response.json()) as (MovePlan | MoveNoteResult) & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "The move could not be planned.");
+      if (preview) { setMovePlan(payload); return; }
+      const result = payload as MoveNoteResult;
+      setNotes((current) => current.map((note) => note.path === document.path ? result.note : note));
+      localStorage.removeItem(draftKey(document.path));
+      setDocument(result.note); setContent(result.note.content); setSelectedPath(result.note.path); setLastCommit(result.commit); setMoveOpen(false); setMovePlan(null);
+      setMessage(`Moved safely in ${shortSha(result.commit)}; ${result.totalRewrites} link${result.totalRewrites === 1 ? "" : "s"} updated.`);
+    } catch (error) { setMoveError(error instanceof Error ? error.message : "The move failed."); }
+  };
+
   const isDirty = Boolean(document && content !== document.content);
   const stateLabel = state === "loading" ? "Opening…" : state === "saving" ? "Saving to Git…" : state === "conflict" ? "Conflict—draft safe" : state === "error" ? "Needs attention" : isDirty ? "Draft saved locally" : lastCommit ? `Saved · ${shortSha(lastCommit)}` : "Saved in Git";
 
@@ -165,6 +190,7 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
         <header className="editor-header">
           <div className="title-block"><div className="breadcrumbs">{document?.path.split("/").slice(0, -1).join("  /  ")}</div><h1>{document?.title ?? "Opening note…"}</h1></div>
           <div className="save-actions">
+            <button className="secondary-button" disabled={!document || isDirty} onClick={openMove} title={isDirty ? "Save your draft before moving this note" : "Rename or move this note"}>Move</button>
             <label className="summary-field"><span>Commit note</span><input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="What changed? (optional)" maxLength={120} /></label>
             <button className="save-button" disabled={!document || !isDirty || state === "saving"} onClick={() => document && void saveWithRevision(document.revision)}>{state === "saving" ? "Committing…" : "Save to Git"}</button>
           </div>
@@ -179,6 +205,16 @@ export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalo
           <div className="conflict-heading"><div><span className="eyebrow">Save paused</span><h2 id="conflict-title">Another version was saved first</h2><p>Nothing has been overwritten. Compare both versions, then choose what should happen.</p></div><span className="safe-badge">Your draft is safe</span></div>
           <div className="compare-grid"><article><h3>Your draft</h3><pre>{content}</pre></article><article><h3>Latest saved version</h3><pre>{conflict.content}</pre></article></div>
           <div className="conflict-actions"><button className="secondary-button" onClick={() => setConflict(null)}>Keep editing my draft</button><button className="secondary-button danger-text" onClick={discardDraftAndLoadLatest}>Discard mine & load latest</button><button className="save-button" onClick={() => void saveWithRevision(conflict.revision)}>Save my draft as newest</button></div>
+        </section></div>
+      )}
+
+      {moveOpen && document && (
+        <div className="modal-backdrop" role="presentation"><section className="move-dialog" role="dialog" aria-modal="true" aria-labelledby="move-title">
+          <span className="eyebrow">Link-safe operation</span><h2 id="move-title">Rename or move this note</h2><p>The app will preview every note and asset link that needs to change before touching Git.</p>
+          <label className="path-field"><span>New repository path</span><input value={movePath} onChange={(event) => { setMovePath(event.target.value); setMovePlan(null); }} /></label>
+          {moveError && <div className="inline-error">{moveError}</div>}
+          {movePlan && <div className="impact-card"><strong>Impact preview</strong><span>1 note will move</span><span>{movePlan.totalRewrites} link{movePlan.totalRewrites === 1 ? "" : "s"} in {movePlan.affectedFiles.length} file{movePlan.affectedFiles.length === 1 ? "" : "s"} will be rewritten</span><span>.noteindex.json will be regenerated</span>{movePlan.affectedFiles.map((file) => <small key={file.path}>{file.path} · {file.rewrites} rewrite{file.rewrites === 1 ? "" : "s"}</small>)}</div>}
+          <div className="conflict-actions"><button className="secondary-button" onClick={() => setMoveOpen(false)}>Cancel</button>{movePlan ? <button className="save-button" onClick={() => void requestMove(false)}>Move & commit</button> : <button className="save-button" onClick={() => void requestMove(true)}>Preview impact</button>}</div>
         </section></div>
       )}
     </main>

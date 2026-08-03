@@ -2,7 +2,7 @@ import "server-only";
 
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 
 import { runGit } from "@/lib/git/command";
 import { withRepositoryLock } from "@/lib/git/lock";
@@ -20,6 +20,7 @@ import {
   validateNotePath,
 } from "./paths";
 import { titleFromContent } from "./titles";
+import { planLinkRewrites } from "./links";
 import type {
   IndexHealth,
   NoteDocument,
@@ -28,6 +29,9 @@ import type {
   NotesCatalog,
   SaveNoteInput,
   SaveNoteResult,
+  MoveNoteInput,
+  MoveNoteResult,
+  MovePlan,
 } from "./types";
 
 export class NoteConflictError extends Error {
@@ -257,6 +261,88 @@ export async function saveNote(input: SaveNoteInput): Promise<SaveNoteResult> {
         canonicalPath,
         ".noteindex.json",
       ]).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+async function ensurePathAvailable(repoRoot: string, notePath: string) {
+  const absolutePath = toAbsoluteNotePath(repoRoot, notePath);
+  try {
+    await access(absolutePath);
+    throw new Error("A note already exists at that path.");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+async function buildMovePlan(input: MoveNoteInput): Promise<{ plan: MovePlan; edits: ReturnType<typeof planLinkRewrites> }> {
+  const [current, notes] = await Promise.all([readNote(input.path), discoverNotes()]);
+  if (current.revision !== input.expectedRevision) throw new NoteConflictError(current);
+  const documents = await Promise.all(notes.map((note) => readNote(note.path)));
+  const edits = planLinkRewrites(documents, input.path, input.newPath);
+  return {
+    plan: {
+      path: input.path,
+      newPath: input.newPath,
+      affectedFiles: edits.map(({ path: editPath, rewrites }) => ({ path: editPath, rewrites })),
+      totalRewrites: edits.reduce((sum, edit) => sum + edit.rewrites, 0),
+    },
+    edits,
+  };
+}
+
+export async function previewMove(input: MoveNoteInput): Promise<MovePlan> {
+  const repoRoot = await getNotesRepoRoot();
+  validateNotePath(input.path); validateNotePath(input.newPath);
+  if (input.path === input.newPath) throw new Error("Choose a different path.");
+  await ensurePathAvailable(repoRoot, input.newPath);
+  return (await buildMovePlan(input)).plan;
+}
+
+export async function moveNote(input: MoveNoteInput): Promise<MoveNoteResult> {
+  const repoRoot = await getNotesRepoRoot();
+  const oldPath = validateNotePath(input.path);
+  const newPath = validateNotePath(input.newPath);
+  return withRepositoryLock(repoRoot, `move:${oldPath}`, async () => {
+    await assertCleanRepository(repoRoot);
+    await ensurePathAvailable(repoRoot, newPath);
+    const { plan, edits } = await buildMovePlan({ ...input, path: oldPath, newPath });
+    const indexPath = path.join(repoRoot, ".noteindex.json");
+    const originalIndex = await readFile(indexPath, "utf8");
+    const originalEdits = await Promise.all(
+      edits.map(async (edit) => {
+        const originalPath = edit.path === newPath ? oldPath : edit.path;
+        return { path: originalPath, content: await readFile(toAbsoluteNotePath(repoRoot, originalPath), "utf8") };
+      }),
+    );
+    await mkdir(path.dirname(toAbsoluteNotePath(repoRoot, newPath)), { recursive: true });
+
+    try {
+      await runGit(repoRoot, ["mv", "--", oldPath, newPath]);
+      for (const edit of edits) await writeFile(toAbsoluteNotePath(repoRoot, edit.path), edit.content, "utf8");
+      const discovered = await discoverNotes();
+      await writeFile(indexPath, serializeIndex(discovered.map(({ path: notePath, title }) => ({ path: notePath, title }))), "utf8");
+      const moved = await readNote(newPath);
+      // git mv has already staged the removed path. Passing that missing path to
+      // git add is an error on Windows, so stage only paths that still exist.
+      const changedPaths = [newPath, ".noteindex.json", ...edits.map((edit) => edit.path)];
+      const commit = await commitPaths(repoRoot, changedPaths, `Move note: ${moved.title}`, [
+        `From: ${oldPath}`, `To: ${newPath}`, "", "Notes-App-Operation: move", `Notes-App-Path: ${newPath}`,
+      ]);
+      return { ...plan, note: moved, commit };
+    } catch (error) {
+      await writeFile(indexPath, originalIndex, "utf8");
+      try {
+        await access(toAbsoluteNotePath(repoRoot, newPath));
+        await runGit(repoRoot, ["mv", "--", newPath, oldPath]);
+      } catch {
+        // The move may have failed before creating the destination.
+      }
+      for (const original of originalEdits) {
+        await writeFile(toAbsoluteNotePath(repoRoot, original.path), original.content, "utf8");
+      }
+      await runGit(repoRoot, ["restore", "--staged", "--", ".noteindex.json", oldPath, ...originalEdits.map((item) => item.path)]).catch(() => undefined);
       throw error;
     }
   });

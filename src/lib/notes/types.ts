@@ -55,3 +55,21 @@ export type SaveNoteResult = {
   commit: string | null;
   unchanged: boolean;
 };
+
+export type MoveNoteInput = {
+  path: string;
+  newPath: string;
+  expectedRevision: string;
+};
+
+export type MovePlan = {
+  path: string;
+  newPath: string;
+  affectedFiles: Array<{ path: string; rewrites: number }>;
+  totalRewrites: number;
+};
+
+export type MoveNoteResult = MovePlan & {
+  note: NoteDocument;
+  commit: string;
+};
