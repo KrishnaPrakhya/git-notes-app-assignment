@@ -42,3 +42,16 @@ export type NotesCatalog = {
   index: IndexHealth;
   repository: RepositoryHealth;
 };
+
+export type SaveNoteInput = {
+  path: string;
+  content: string;
+  expectedRevision: string;
+  summary?: string;
+};
+
+export type SaveNoteResult = {
+  note: NoteDocument;
+  commit: string | null;
+  unchanged: boolean;
+};

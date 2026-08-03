@@ -2,9 +2,15 @@ import "server-only";
 
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 
-import { getRepositoryHealth } from "@/lib/git/repository";
+import { runGit } from "@/lib/git/command";
+import { withRepositoryLock } from "@/lib/git/lock";
+import {
+  assertCleanRepository,
+  commitPaths,
+  getRepositoryHealth,
+} from "@/lib/git/repository";
 
 import { getNotesRepoRoot } from "./config";
 import {
@@ -20,7 +26,19 @@ import type {
   NoteIndexEntry,
   NoteSummary,
   NotesCatalog,
+  SaveNoteInput,
+  SaveNoteResult,
 } from "./types";
+
+export class NoteConflictError extends Error {
+  readonly latest: NoteDocument;
+
+  constructor(latest: NoteDocument) {
+    super("A newer version of this note has already been saved.");
+    this.name = "NoteConflictError";
+    this.latest = latest;
+  }
+}
 
 function comparePaths(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -176,4 +194,70 @@ export async function readNote(notePath: string): Promise<NoteDocument> {
     content,
     revision: createHash("sha256").update(content).digest("hex"),
   };
+}
+
+export async function saveNote(input: SaveNoteInput): Promise<SaveNoteResult> {
+  const repoRoot = await getNotesRepoRoot();
+  const canonicalPath = validateNotePath(input.path);
+
+  return withRepositoryLock(repoRoot, `save:${canonicalPath}`, async () => {
+    await assertCleanRepository(repoRoot);
+    const current = await readNote(canonicalPath);
+
+    if (current.revision !== input.expectedRevision) {
+      throw new NoteConflictError(current);
+    }
+
+    if (current.content === input.content) {
+      return { note: current, commit: null, unchanged: true };
+    }
+
+    const absoluteNotePath = toAbsoluteNotePath(repoRoot, canonicalPath);
+    const indexPath = path.join(repoRoot, ".noteindex.json");
+    const originalIndex = await readFile(indexPath, "utf8");
+
+    try {
+      await writeFile(absoluteNotePath, input.content, "utf8");
+      const discovered = await discoverNotes();
+      await writeFile(
+        indexPath,
+        serializeIndex(
+          discovered.map(({ path: notePath, title }) => ({
+            path: notePath,
+            title,
+          })),
+        ),
+        "utf8",
+      );
+
+      const updated = await readNote(canonicalPath);
+      const summary = input.summary?.replace(/\s+/g, " ").trim().slice(0, 120);
+      const body = [
+        ...(summary ? [summary, ""] : []),
+        "Notes-App-Operation: update",
+        `Notes-App-Path: ${canonicalPath}`,
+      ];
+      const commit = await commitPaths(
+        repoRoot,
+        [canonicalPath, ".noteindex.json"],
+        `Update note: ${updated.title}`,
+        body,
+      );
+
+      return { note: updated, commit, unchanged: false };
+    } catch (error) {
+      await Promise.all([
+        writeFile(absoluteNotePath, current.content, "utf8"),
+        writeFile(indexPath, originalIndex, "utf8"),
+      ]);
+      await runGit(repoRoot, [
+        "restore",
+        "--staged",
+        "--",
+        canonicalPath,
+        ".noteindex.json",
+      ]).catch(() => undefined);
+      throw error;
+    }
+  });
 }

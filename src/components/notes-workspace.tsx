@@ -1,0 +1,186 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import type { NoteDocument, NoteSummary, NotesCatalog, SaveNoteResult } from "@/lib/notes/types";
+
+type TreeFolder = { name: string; path: string; folders: Map<string, TreeFolder>; notes: NoteSummary[] };
+type SavedMessage = { type: "note-saved"; path: string; revision: string; commit: string; sender: string };
+type Draft = { content: string; baseRevision: string; updatedAt: number };
+
+function buildTree(notes: NoteSummary[]): TreeFolder {
+  const root: TreeFolder = { name: "Notes", path: "notes", folders: new Map(), notes: [] };
+  for (const note of notes) {
+    const segments = note.path.split("/").slice(1, -1);
+    let current = root;
+    for (const segment of segments) {
+      const folderPath = `${current.path}/${segment}`;
+      if (!current.folders.has(segment)) {
+        current.folders.set(segment, { name: segment, path: folderPath, folders: new Map(), notes: [] });
+      }
+      current = current.folders.get(segment)!;
+    }
+    current.notes.push(note);
+  }
+  return root;
+}
+
+function TreeBranch({ folder, selectedPath, onSelect }: { folder: TreeFolder; selectedPath: string; onSelect: (path: string) => void }) {
+  const [open, setOpen] = useState(true);
+  const folders = [...folder.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <div className="tree-branch">
+      {folder.path !== "notes" && (
+        <button className="folder-row" onClick={() => setOpen((value) => !value)}>
+          <span className="chevron">{open ? "⌄" : "›"}</span><span className="folder-icon">{open ? "▾" : "▸"}</span><span>{folder.name}</span>
+        </button>
+      )}
+      {(folder.path === "notes" || open) && (
+        <div className={folder.path === "notes" ? "tree-root" : "tree-children"}>
+          {folders.map((child) => <TreeBranch key={child.path} folder={child} selectedPath={selectedPath} onSelect={onSelect} />)}
+          {folder.notes.map((note) => (
+            <button key={note.path} className={`note-row ${selectedPath === note.path ? "selected" : ""}`} onClick={() => onSelect(note.path)} title={note.path}>
+              <span className="note-glyph">◇</span><span className="note-label">{note.title}</span><span className="extension">{note.extension}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const shortSha = (sha: string | null) => sha?.slice(0, 7) ?? "";
+
+export function NotesWorkspace({ initialCatalog }: { initialCatalog: NotesCatalog }) {
+  const [notes, setNotes] = useState(initialCatalog.notes);
+  const [selectedPath, setSelectedPath] = useState(initialCatalog.notes.find((note) => note.path === "notes/index.md")?.path ?? initialCatalog.notes[0]?.path ?? "");
+  const [document, setDocument] = useState<NoteDocument | null>(null);
+  const [content, setContent] = useState("");
+  const [summary, setSummary] = useState("");
+  const [tabId] = useState(() => {
+    if (typeof window === "undefined") return "server";
+    let id = sessionStorage.getItem("notes-app-tab-id");
+    if (!id) { id = crypto.randomUUID(); sessionStorage.setItem("notes-app-tab-id", id); }
+    return id;
+  });
+  const [state, setState] = useState<"loading" | "safe" | "draft" | "saving" | "conflict" | "error">("loading");
+  const [message, setMessage] = useState("");
+  const [lastCommit, setLastCommit] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<NoteDocument | null>(null);
+  const [remoteUpdate, setRemoteUpdate] = useState(false);
+  const tree = useMemo(() => buildTree(notes), [notes]);
+
+  const draftKey = useCallback((notePath: string) => `notes-app:draft:${notePath}:${tabId}`, [tabId]);
+
+  const loadNote = useCallback(async (notePath: string) => {
+    if (!notePath || !tabId) return;
+    setState("loading"); setMessage(""); setRemoteUpdate(false); setConflict(null);
+    try {
+      const response = await fetch(`/api/notes/content?path=${encodeURIComponent(notePath)}`, { cache: "no-store" });
+      const payload = (await response.json()) as NoteDocument & { error?: string };
+      if (!response.ok) throw new Error(payload.error || "The note could not be opened.");
+      setDocument(payload);
+      const stored = localStorage.getItem(draftKey(notePath));
+      if (stored) {
+        const draft = JSON.parse(stored) as Draft;
+        if (draft.content !== payload.content) {
+          setContent(draft.content); setState("draft");
+          setMessage(draft.baseRevision === payload.revision ? "Recovered this tab’s local draft." : "Recovered a draft based on an older saved version.");
+          setRemoteUpdate(draft.baseRevision !== payload.revision); return;
+        }
+      }
+      setContent(payload.content); setState("safe");
+    } catch (error) {
+      setState("error"); setMessage(error instanceof Error ? error.message : "The note could not be opened.");
+    }
+  }, [draftKey, tabId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadNote(selectedPath), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadNote, selectedPath]);
+
+  useEffect(() => {
+    if (!document || !tabId || content === document.content) return;
+    const timer = window.setTimeout(() => {
+      localStorage.setItem(draftKey(document.path), JSON.stringify({ content, baseRevision: document.revision, updatedAt: Date.now() } satisfies Draft));
+      setMessage("Draft saved on this device.");
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [content, document, draftKey, tabId]);
+
+  useEffect(() => {
+    const channel = new BroadcastChannel("notes-app-saves");
+    channel.onmessage = (event: MessageEvent<SavedMessage>) => {
+      if (event.data.type === "note-saved" && event.data.sender !== tabId && event.data.path === document?.path && event.data.revision !== document.revision) {
+        setRemoteUpdate(true); setMessage("Another tab saved a newer version. Your draft is still safe.");
+      }
+    };
+    return () => channel.close();
+  }, [document, tabId]);
+
+  const saveWithRevision = async (expectedRevision: string) => {
+    if (!document) return;
+    setState("saving"); setMessage("Creating a Git commit…");
+    try {
+      const response = await fetch("/api/notes/content", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: document.path, content, expectedRevision, summary }) });
+      const payload = (await response.json()) as SaveNoteResult & { error?: string; conflict?: { latest: NoteDocument } };
+      if (response.status === 409 && payload.conflict) {
+        setConflict(payload.conflict.latest); setState("conflict"); setMessage("A newer version exists. Your draft has not been changed."); return;
+      }
+      if (!response.ok) throw new Error(payload.error || "The note could not be saved.");
+      setDocument(payload.note); setContent(payload.note.content);
+      setNotes((current) => current.map((note) => note.path === payload.note.path ? { ...note, title: payload.note.title } : note));
+      localStorage.removeItem(draftKey(payload.note.path));
+      setLastCommit(payload.commit); setSummary(""); setConflict(null); setRemoteUpdate(false); setState("safe");
+      setMessage(payload.unchanged ? "Already saved—no commit was needed." : `Saved to Git in ${shortSha(payload.commit)}.`);
+      if (payload.commit) {
+        const channel = new BroadcastChannel("notes-app-saves");
+        channel.postMessage({ type: "note-saved", path: payload.note.path, revision: payload.note.revision, commit: payload.commit, sender: tabId } satisfies SavedMessage); channel.close();
+      }
+    } catch (error) {
+      setState("error"); setMessage(error instanceof Error ? error.message : "The note could not be saved.");
+    }
+  };
+
+  const discardDraftAndLoadLatest = () => {
+    if (!conflict || !document) return;
+    localStorage.removeItem(draftKey(document.path)); setDocument(conflict); setContent(conflict.content); setConflict(null); setRemoteUpdate(false); setState("safe");
+    setMessage("Loaded the latest saved version. Your previous draft was discarded.");
+  };
+
+  const isDirty = Boolean(document && content !== document.content);
+  const stateLabel = state === "loading" ? "Opening…" : state === "saving" ? "Saving to Git…" : state === "conflict" ? "Conflict—draft safe" : state === "error" ? "Needs attention" : isDirty ? "Draft saved locally" : lastCommit ? `Saved · ${shortSha(lastCommit)}` : "Saved in Git";
+
+  return (
+    <main className="workspace-shell">
+      <aside className="sidebar">
+        <div className="brand-row"><div className="brand-mark">N</div><div><div className="brand-name">Northstar Notes</div><div className="repo-name">Git-backed workspace</div></div></div>
+        <div className="library-heading"><span>Library</span><span>{notes.length} notes</span></div>
+        <nav className="tree" aria-label="Notes tree"><TreeBranch folder={tree} selectedPath={selectedPath} onSelect={setSelectedPath} /></nav>
+        <div className={`repo-health ${initialCatalog.repository.clean ? "healthy" : "warning"}`}><span className="health-dot" /><div><strong>{initialCatalog.repository.clean ? "Repository clean" : "External changes found"}</strong><small>{initialCatalog.repository.branch} · {shortSha(initialCatalog.repository.head)}</small></div></div>
+      </aside>
+
+      <section className="editor-shell">
+        <header className="editor-header">
+          <div className="title-block"><div className="breadcrumbs">{document?.path.split("/").slice(0, -1).join("  /  ")}</div><h1>{document?.title ?? "Opening note…"}</h1></div>
+          <div className="save-actions">
+            <label className="summary-field"><span>Commit note</span><input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="What changed? (optional)" maxLength={120} /></label>
+            <button className="save-button" disabled={!document || !isDirty || state === "saving"} onClick={() => document && void saveWithRevision(document.revision)}>{state === "saving" ? "Committing…" : "Save to Git"}</button>
+          </div>
+        </header>
+        {(remoteUpdate || state === "error") && <div className={`notice ${state === "error" ? "notice-error" : "notice-warning"}`}><span>{message}</span>{remoteUpdate && <button onClick={() => void loadNote(selectedPath)}>Review latest version</button>}</div>}
+        <div className="editor-area"><textarea aria-label="Note content" value={content} onChange={(event) => { setContent(event.target.value); setState("draft"); setMessage("Saving draft on this device…"); }} disabled={!document || state === "loading"} spellCheck /></div>
+        <footer className={`safety-rail state-${state}`}><div className="safety-state"><span className="status-dot" /><strong>{stateLabel}</strong></div><span className="safety-message">{message || "Every explicit save becomes a meaningful commit."}</span><span className="file-kind">{document?.extension ?? ""}</span></footer>
+      </section>
+
+      {conflict && document && (
+        <div className="modal-backdrop" role="presentation"><section className="conflict-dialog" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
+          <div className="conflict-heading"><div><span className="eyebrow">Save paused</span><h2 id="conflict-title">Another version was saved first</h2><p>Nothing has been overwritten. Compare both versions, then choose what should happen.</p></div><span className="safe-badge">Your draft is safe</span></div>
+          <div className="compare-grid"><article><h3>Your draft</h3><pre>{content}</pre></article><article><h3>Latest saved version</h3><pre>{conflict.content}</pre></article></div>
+          <div className="conflict-actions"><button className="secondary-button" onClick={() => setConflict(null)}>Keep editing my draft</button><button className="secondary-button danger-text" onClick={discardDraftAndLoadLatest}>Discard mine & load latest</button><button className="save-button" onClick={() => void saveWithRevision(conflict.revision)}>Save my draft as newest</button></div>
+        </section></div>
+      )}
+    </main>
+  );
+}
