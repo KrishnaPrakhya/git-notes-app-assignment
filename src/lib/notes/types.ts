@@ -1,0 +1,44 @@
+export const NOTE_EXTENSIONS = [
+  ".md",
+  ".markdown",
+  ".mdx",
+  ".txt",
+  ".org",
+] as const;
+
+export type NoteExtension = (typeof NOTE_EXTENSIONS)[number];
+
+export type NoteIndexEntry = {
+  path: string;
+  title: string;
+};
+
+export type NoteSummary = NoteIndexEntry & {
+  extension: NoteExtension;
+  directory: string;
+};
+
+export type NoteDocument = NoteSummary & {
+  content: string;
+  revision: string;
+};
+
+export type IndexHealth = {
+  consistent: boolean;
+  discoveredCount: number;
+  indexedCount: number;
+  differences: string[];
+};
+
+export type RepositoryHealth = {
+  branch: string;
+  head: string;
+  clean: boolean;
+  changes: string[];
+};
+
+export type NotesCatalog = {
+  notes: NoteSummary[];
+  index: IndexHealth;
+  repository: RepositoryHealth;
+};
