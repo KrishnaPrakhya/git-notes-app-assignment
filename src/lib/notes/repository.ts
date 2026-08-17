@@ -2,12 +2,13 @@ import "server-only";
 
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 
 import { runGit } from "@/lib/git/command";
 import { withRepositoryLock } from "@/lib/git/lock";
 import {
   assertCleanRepository,
+  commitChangedPaths,
   commitPaths,
   getRepositoryHealth,
 } from "@/lib/git/repository";
@@ -38,6 +39,9 @@ import type {
   DeleteNoteResult,
   DeletePlan,
   UndoResult,
+  StagedCommitInput,
+  StagedCommitResult,
+  StagedChange,
 } from "./types";
 
 export class NoteConflictError extends Error {
@@ -52,6 +56,30 @@ export class NoteConflictError extends Error {
 
 function comparePaths(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function toAbsoluteAssetPath(repoRoot: string, assetPath: string): string {
+  if (
+    !assetPath ||
+    assetPath.includes("\0") ||
+    assetPath.includes("\\") ||
+    path.posix.isAbsolute(assetPath) ||
+    !assetPath.startsWith("assets/") ||
+    path.posix.normalize(assetPath) !== assetPath
+  ) {
+    throw new Error("Invalid asset path in staged deletion.");
+  }
+  const assetsRoot = path.resolve(repoRoot, "assets");
+  const absolutePath = path.resolve(repoRoot, ...assetPath.split("/"));
+  const relativePath = path.relative(assetsRoot, absolutePath);
+  if (
+    relativePath.startsWith(`..${path.sep}`) ||
+    relativePath === ".." ||
+    path.isAbsolute(relativePath)
+  ) {
+    throw new Error("The staged asset path escapes assets/.");
+  }
+  return absolutePath;
 }
 
 async function walkNotes(
@@ -127,13 +155,22 @@ export async function readStoredIndex(): Promise<NoteIndexEntry[]> {
   });
 }
 
-export function serializeIndex(entries: NoteIndexEntry[]): string {
+export function serializeIndex(entries: NoteIndexEntry[], original?: string): string {
   const sortedEntries = [...entries].sort((left, right) =>
     comparePaths(left.path, right.path),
   );
-  return `[\n${sortedEntries
-    .map((entry) => `  ${JSON.stringify(entry)}`)
-    .join(",\n")}\n]\n`;
+  const newline = original?.includes("\r\n") ? "\r\n" : "\n";
+  const indentation = /(?:\r?\n)([ \t]+)\{/.exec(original ?? "")?.[1] ?? "  ";
+  const trailingNewline = original === undefined
+    ? newline
+    : original.endsWith("\r\n")
+      ? "\r\n"
+      : original.endsWith("\n")
+        ? "\n"
+        : "";
+  return `[${newline}${sortedEntries
+    .map((entry) => `${indentation}${JSON.stringify(entry)}`)
+    .join(`,${newline}`)}${newline}]${trailingNewline}`;
 }
 
 export function compareIndex(
@@ -236,6 +273,7 @@ export async function saveNote(input: SaveNoteInput): Promise<SaveNoteResult> {
             path: notePath,
             title,
           })),
+          originalIndex,
         ),
         "utf8",
       );
@@ -267,6 +305,146 @@ export async function saveNote(input: SaveNoteInput): Promise<SaveNoteResult> {
         canonicalPath,
         ".noteindex.json",
       ]).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+/**
+ * Applies the browser's materialized changeset as one repository operation.
+ * No Git or filesystem write happens before this function is called.
+ */
+export async function commitStagedChanges(
+  input: StagedCommitInput,
+): Promise<StagedCommitResult> {
+  const repoRoot = await getNotesRepoRoot();
+  if (!/^[0-9a-f]{40}$/i.test(input.baseHead)) {
+    throw new Error("The staged changeset has no valid base revision.");
+  }
+
+  return withRepositoryLock(repoRoot, "commit-staged-changes", async () => {
+    await assertCleanRepository(repoRoot);
+    const head = (await runGit(repoRoot, ["rev-parse", "HEAD"])).stdout.trim();
+    if (head !== input.baseHead) {
+      throw new Error("The repository changed since these edits were staged. Discard or refresh the staged changes before committing.");
+    }
+
+    const changes = input.changes;
+    const finalPaths = new Set<string>();
+    const sourcePaths = new Set<string>();
+    const originals = new Map<string, NoteDocument>();
+    const assetOriginals = new Map<string, Buffer>();
+
+    for (const change of changes) {
+      if (change.kind === "upsert") {
+        const destination = validateNotePath(change.path);
+        if (finalPaths.has(destination)) throw new Error("Two staged changes target the same note path.");
+        finalPaths.add(destination);
+        if (change.originalPath) sourcePaths.add(validateNotePath(change.originalPath));
+      } else if (change.kind === "delete") {
+        sourcePaths.add(validateNotePath(change.originalPath));
+      } else {
+        const assetPath = toAbsoluteAssetPath(repoRoot, change.path);
+        assetOriginals.set(change.path, await readFile(assetPath));
+      }
+    }
+
+    for (const sourcePath of sourcePaths) {
+      const original = await readNote(sourcePath);
+      originals.set(sourcePath, original);
+    }
+
+    for (const change of changes) {
+      if (change.kind === "asset-delete" || !change.originalPath) continue;
+      const original = originals.get(change.originalPath)!;
+      if (original.revision !== change.expectedRevision) {
+        throw new NoteConflictError(original);
+      }
+    }
+
+    // A destination may replace a path that is itself being moved/deleted, but
+    // swapping two existing paths is deliberately rejected rather than risking
+    // an overwrite in this first changeset implementation.
+    for (const change of changes) {
+      if (change.kind !== "upsert" || !change.originalPath || change.path === change.originalPath) continue;
+      if (sourcePaths.has(change.path)) {
+        throw new Error("Moving two existing notes into each other is not supported in one commit yet.");
+      }
+      await ensurePathAvailable(repoRoot, change.path);
+    }
+
+    if (changes.length === 0) {
+      return { commit: null, catalog: await getNotesCatalog() };
+    }
+
+    const indexPath = path.join(repoRoot, ".noteindex.json");
+    const originalIndex = await readFile(indexPath, "utf8");
+    const removalPaths = changes.flatMap((change): string[] => {
+      if (change.kind === "delete") return [change.originalPath];
+      if (change.kind === "asset-delete") return [change.path];
+      return change.originalPath && change.originalPath !== change.path
+        ? [change.originalPath]
+        : [];
+    });
+    const destinationPaths = changes
+      .filter((change): change is Extract<StagedChange, { kind: "upsert" }> => change.kind === "upsert")
+      .map((change) => change.path);
+    const changedPaths = [...new Set([...removalPaths, ...destinationPaths, ".noteindex.json"] )];
+
+    try {
+      for (const removalPath of removalPaths) {
+        const isAsset = removalPath.startsWith("assets/");
+        await rm(
+          isAsset
+            ? toAbsoluteAssetPath(repoRoot, removalPath)
+            : toAbsoluteNotePath(repoRoot, removalPath),
+        );
+      }
+      for (const change of changes) {
+        if (change.kind !== "upsert") continue;
+        const absolutePath = toAbsoluteNotePath(repoRoot, change.path);
+        await mkdir(path.dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, change.content, "utf8");
+      }
+
+      const discovered = await discoverNotes();
+      await writeFile(
+        indexPath,
+        serializeIndex(
+          discovered.map(({ path: notePath, title }) => ({ path: notePath, title })),
+          originalIndex,
+        ),
+        "utf8",
+      );
+      const summary = input.summary?.replace(/\s+/g, " ").trim().slice(0, 120);
+      const commit = await commitChangedPaths(
+        repoRoot,
+        changedPaths,
+        "Apply staged note changes",
+        [
+          ...(summary ? [summary, ""] : []),
+          `Notes-App-Operation: staged-commit`,
+          `Notes-App-Change-Count: ${changes.length}`,
+        ],
+      );
+      return { commit, catalog: await getNotesCatalog() };
+    } catch (error) {
+      await writeFile(indexPath, originalIndex, "utf8").catch(() => undefined);
+      for (const [sourcePath, original] of originals) {
+        await mkdir(path.dirname(toAbsoluteNotePath(repoRoot, sourcePath)), { recursive: true });
+        await writeFile(toAbsoluteNotePath(repoRoot, sourcePath), original.content, "utf8").catch(() => undefined);
+      }
+      for (const [assetPath, original] of assetOriginals) {
+        const absolutePath = toAbsoluteAssetPath(repoRoot, assetPath);
+        await mkdir(path.dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, original).catch(() => undefined);
+      }
+      for (const destinationPath of destinationPaths) {
+        if (!sourcePaths.has(destinationPath)) {
+          await rm(toAbsoluteNotePath(repoRoot, destinationPath), { force: true }).catch(() => undefined);
+        }
+      }
+      await runGit(repoRoot, ["restore", "--staged", "--", ...changedPaths]).catch(() => undefined);
       throw error;
     }
   });
@@ -328,7 +506,7 @@ export async function moveNote(input: MoveNoteInput): Promise<MoveNoteResult> {
       await runGit(repoRoot, ["mv", "--", oldPath, newPath]);
       for (const edit of edits) await writeFile(toAbsoluteNotePath(repoRoot, edit.path), edit.content, "utf8");
       const discovered = await discoverNotes();
-      await writeFile(indexPath, serializeIndex(discovered.map(({ path: notePath, title }) => ({ path: notePath, title }))), "utf8");
+      await writeFile(indexPath, serializeIndex(discovered.map(({ path: notePath, title }) => ({ path: notePath, title })), originalIndex), "utf8");
       const moved = await readNote(newPath);
       // git mv has already staged the removed path. Passing that missing path to
       // git add is an error on Windows, so stage only paths that still exist.
@@ -378,7 +556,7 @@ export async function createNote(input: CreateNoteInput): Promise<CreateNoteResu
     try {
       await writeFile(absolutePath, initialNoteContent(notePath, title), { encoding: "utf8", flag: "wx" });
       const discovered = await discoverNotes();
-      await writeFile(indexPath, serializeIndex(discovered.map(({ path: itemPath, title: itemTitle }) => ({ path: itemPath, title: itemTitle }))), "utf8");
+      await writeFile(indexPath, serializeIndex(discovered.map(({ path: itemPath, title: itemTitle }) => ({ path: itemPath, title: itemTitle })), originalIndex), "utf8");
       const note = await readNote(notePath);
       const commit = await commitPaths(repoRoot, [notePath, ".noteindex.json"], `Create note: ${note.title}`, [
         "Notes-App-Operation: create", `Notes-App-Path: ${notePath}`,

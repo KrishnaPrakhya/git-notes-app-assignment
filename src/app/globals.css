@@ -34,13 +34,27 @@ button { color:inherit; }
 .repo-health { display:flex; gap:10px; margin:12px; padding:12px; border:1px solid var(--line); border-radius:10px; background:#ffffffb3; font-size:11px; }
 .repo-health strong,.repo-health small { display:block; }
 .repo-health small { margin-top:3px; color:var(--muted); }
+.staged-panel { margin:0 12px 12px; border:1px solid #cfe0d5; border-radius:10px; background:#f1f7f3; color:#3d5346; overflow:hidden; }
+.staged-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; }
+.staged-heading span,.staged-heading strong { display:block; }
+.staged-heading span { font-size:10px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+.staged-heading strong { margin-top:3px; font-size:12px; }
+.pending-badge { display:grid !important; place-items:center; min-width:22px; height:22px; border-radius:99px; background:var(--green); color:white; font-size:11px !important; }
+.staged-panel > p { margin:0; padding:0 12px 12px; color:#66756b; font-size:11px; line-height:1.45; }
+.staged-list { display:grid; gap:7px; max-height:132px; margin:0; padding:0 12px 12px; overflow:auto; list-style:none; }
+.staged-list li { display:grid; gap:2px; min-width:0; }
+.change-kind { font-size:10px; font-weight:800; }
+.change-kind.delete { color:var(--red); }
+.staged-list small { overflow:hidden; color:#66756b; font:10px var(--font-geist-mono),monospace; text-overflow:ellipsis; white-space:nowrap; }
+.staged-actions { display:grid; grid-template-columns:1fr 1.3fr; gap:7px; padding:10px 12px; border-top:1px solid #cfe0d5; }
+.staged-actions .secondary-button,.staged-actions .save-button { min-height:33px; padding:0 8px; font-size:11px; }
 .health-dot,.status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--green); }
 .repo-health.warning .health-dot { background:var(--amber); }
 .sidebar-resizer { position:absolute; top:0; bottom:0; z-index:5; width:8px; border:0; background:transparent; cursor:col-resize; touch-action:none; }
 .sidebar-resizer::after { content:""; position:absolute; top:0; bottom:0; left:3px; width:2px; background:transparent; transition:background .15s ease; }
 .sidebar-resizer:hover::after,.sidebar-resizer.active::after,.sidebar-resizer:focus-visible::after { background:var(--green); }
 .resizing-sidebar,.resizing-sidebar * { cursor:col-resize !important; user-select:none !important; }
-.editor-shell { display:grid; grid-template-rows:auto auto minmax(0,1fr) auto; min-width:0; height:100vh; max-height:100vh; background:white; }
+.editor-shell { display:grid; grid-template-rows:auto auto minmax(0,1fr) auto auto; min-width:0; height:100vh; max-height:100vh; background:white; }
 .editor-header { grid-row:1; display:flex; align-items:flex-end; justify-content:space-between; gap:24px; min-height:112px; padding:24px 34px 18px; border-bottom:1px solid var(--line); }
 .breadcrumbs { margin-bottom:8px; color:#92978e; font:10px var(--font-geist-mono),monospace; }
 .title-block h1 { margin:0; font:700 27px Georgia,serif; }
@@ -88,7 +102,21 @@ button { color:inherit; }
 .plain-preview { min-height:100%; overflow:visible; white-space:pre-wrap; color:#353a34; font:13px/1.72 var(--font-geist-mono),Consolas,monospace; }
 .unresolved-link { border-bottom:1px dashed var(--amber); color:var(--amber); cursor:help; }
 .image-unavailable { display:block; margin:16px 0; padding:12px; border:1px dashed var(--line); border-radius:8px; color:var(--muted); font-size:12px; }
-.safety-rail { grid-row:4; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; height:40px; min-height:40px; padding:0 26px; border-top:1px solid var(--line); background:#fafaf7; color:var(--muted); font-size:10px; }
+.diff-card { grid-row:4; margin:0 34px 18px; border:1px solid var(--line); border-radius:12px; background:#f8f9f6; overflow:hidden; }
+.diff-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
+.diff-header strong { display:block; margin-top:3px; font-size:14px; }
+.diff-path { color:var(--muted); font:10px var(--font-geist-mono),monospace; }
+.diff-body { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:1px; background:var(--line); }
+.diff-pane { min-width:0; background:white; }
+.diff-pane h3 { margin:0; padding:10px 12px; border-bottom:1px solid var(--line); color:var(--muted); font-size:10px; letter-spacing:.08em; text-transform:uppercase; }
+.diff-pane pre { margin:0; max-height:260px; overflow:auto; padding:12px; white-space:pre-wrap; word-break:break-word; color:#30342f; font:11px/1.65 var(--font-geist-mono),Consolas,monospace; }
+.diff-pane-current h3 { background:#f4fbf7; }
+.diff-pane-output h3 { background:#f8f3ea; }
+.diff-line { display:block; white-space:pre-wrap; }
+.diff-line.unchanged { color:#4f574f; }
+.diff-line.removed { color:#a63b33; background:#fff2f1; }
+.diff-line.added { color:#246649; background:#edf9f2; }
+.safety-rail { grid-row:5; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; height:40px; min-height:40px; padding:0 26px; border-top:1px solid var(--line); background:#fafaf7; color:var(--muted); font-size:10px; }
 .safety-state { display:flex; align-items:center; gap:8px; color:#4e544d; }
 .state-draft .status-dot,.state-conflict .status-dot { background:var(--amber); }
 .state-error .status-dot { background:var(--red); }
@@ -138,6 +166,9 @@ button { color:inherit; }
 :root[data-theme="dark"] .note-row:hover { background:#ffffff0d; }
 :root[data-theme="dark"] .note-row.selected { background:#272d27; color:var(--ink); box-shadow:0 1px 3px #00000055; }
 :root[data-theme="dark"] .repo-health { background:#1e231ecc; }
+:root[data-theme="dark"] .staged-panel { border-color:#365745; background:#1c2b22; color:#a9c9b5; }
+:root[data-theme="dark"] .staged-list small,:root[data-theme="dark"] .staged-panel > p { color:#8ca396; }
+:root[data-theme="dark"] .staged-actions { border-color:#365745; }
 :root[data-theme="dark"] .editor-shell,:root[data-theme="dark"] .secondary-button,:root[data-theme="dark"] .compare-grid h3,:root[data-theme="dark"] .conflict-dialog,:root[data-theme="dark"] .move-dialog { background:#1c201c; }
 :root[data-theme="dark"] .view-toggle { background:#171b17; }
 :root[data-theme="dark"] .view-toggle button.active { background:#2a302a; box-shadow:0 1px 3px #00000055; }

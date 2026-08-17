@@ -57,3 +57,25 @@ export async function commitPaths(
   const head = await runGit(repoRoot, ["rev-parse", "HEAD"]);
   return head.stdout.trim();
 }
+
+/** Stages additions, edits, and deletions beneath the explicitly supplied paths. */
+export async function commitChangedPaths(
+  repoRoot: string,
+  paths: string[],
+  subject: string,
+  bodyLines: string[] = [],
+): Promise<string> {
+  const uniquePaths = [...new Set(paths)];
+  await runGit(repoRoot, ["add", "-A", "--", ...uniquePaths]);
+
+  const staged = await runGit(repoRoot, ["diff", "--cached", "--name-only"]);
+  if (!staged.stdout.trim()) {
+    throw new Error("There are no staged note changes to commit.");
+  }
+
+  const commitArgs = ["commit", "-m", subject];
+  if (bodyLines.length > 0) commitArgs.push("-m", bodyLines.join("\n"));
+  await runGit(repoRoot, commitArgs);
+  const head = await runGit(repoRoot, ["rev-parse", "HEAD"]);
+  return head.stdout.trim();
+}

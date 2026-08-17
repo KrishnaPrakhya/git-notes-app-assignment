@@ -86,3 +86,42 @@ export type DeletePlan = {
 };
 export type DeleteNoteResult = DeletePlan & { commit: string };
 export type UndoResult = { commit: string; restoredPath: string };
+
+/**
+ * A materialized change in the browser's staging area.  This is deliberately
+ * not a Git index entry: it is the final intended state for one note identity.
+ */
+export type StagedUpsert = {
+  kind: "upsert";
+  /** Undefined for a note created in the staging area. */
+  originalPath?: string;
+  path: string;
+  content: string;
+  /** SHA-256 revision of the committed source note. */
+  expectedRevision?: string;
+};
+
+export type StagedDelete = {
+  kind: "delete";
+  originalPath: string;
+  expectedRevision: string;
+};
+
+/** An orphaned repository asset scheduled by a staged note deletion. */
+export type StagedAssetDelete = {
+  kind: "asset-delete";
+  path: string;
+};
+
+export type StagedChange = StagedUpsert | StagedDelete | StagedAssetDelete;
+
+export type StagedCommitInput = {
+  baseHead: string;
+  changes: StagedChange[];
+  summary?: string;
+};
+
+export type StagedCommitResult = {
+  commit: string | null;
+  catalog: NotesCatalog;
+};
